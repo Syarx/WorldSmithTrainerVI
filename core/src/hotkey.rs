@@ -36,7 +36,7 @@ fn step(m: &AtomicU32, other: &AtomicU32, fwd: bool) -> String {
     let mut k = choice(m);
     loop {
         k = (k + if fwd { 1 } else { n - 1 }) % n;
-        if k == 0 || PAD_CHOICES[k].0 != other.load(Ordering::Relaxed) {
+        if k == 0 || PAD_CHOICES[k].0 != other.load(Ordering::Relaxed) && !crate::quick::pad_used(PAD_CHOICES[k].0) {
             break;
         }
     }
@@ -120,7 +120,7 @@ fn xinput() -> Option<GetState> {
     })
 }
 
-fn pad_held(mask: u32) -> bool {
+pub(crate) fn pad_held(mask: u32) -> bool {
     mask != 0 && pad_buttons() & mask == mask
 }
 

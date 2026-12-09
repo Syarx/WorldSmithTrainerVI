@@ -44,6 +44,7 @@ fn current() -> String {
         + &crate::vehicle::to_settings()
         + &crate::flycar::to_settings()
         + &crate::sky::to_settings()
+        + &crate::quick::to_settings()
 }
 
 fn reputation() -> String {
@@ -147,6 +148,7 @@ pub fn load(g: &Game) {
     if let Some(p) = get("pad_fp_combo").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
         crate::hotkey::PAD_FP.store(p, Ordering::Relaxed);
     }
+    crate::quick::from_settings(&text, crate::menu::quick_option);
     crate::menu::CORNER.store(get("menu_corner").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) % 4, Ordering::Relaxed);
     if let Ok(ped) = crate::game::player_ped(g) {
         for (k, f, set) in [("god", &crate::player::GOD, crate::player::set_god as fn(&Game, u64, bool)), ("ammo", &crate::player::AMMO, crate::player::set_ammo), ("stamina", &crate::player::STAMINA, crate::player::set_stamina)] {

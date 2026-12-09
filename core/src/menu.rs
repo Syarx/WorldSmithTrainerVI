@@ -37,7 +37,7 @@ fn next_key(key: &std::sync::atomic::AtomicU16, other: &std::sync::atomic::Atomi
     let mut k = key.load(Ordering::Relaxed);
     loop {
         k = if (0x70..0x7b).contains(&k) { k + 1 } else { 0x70 };
-        if k != other.load(Ordering::Relaxed) {
+        if k != other.load(Ordering::Relaxed) && !crate::quick::key_used(k) {
             key.store(k, Ordering::Relaxed);
             return k;
         }
@@ -55,6 +55,8 @@ enum Key {
     Char(char),
     Jump(i32),
     Rename,
+    /// Add the selected row to the quick menu, or take it off.
+    Quick,
 }
 
 static KEYS: Mutex<std::collections::VecDeque<Key>> = Mutex::new(std::collections::VecDeque::new());
@@ -99,6 +101,7 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
         0x24 => Some(Key::Jump(i32::MIN)),
         0x23 => Some(Key::Jump(i32::MAX)),
         0x71 if !typing && KEY_OPEN.load(Ordering::Relaxed) != 0x71 && KEY_ACT.load(Ordering::Relaxed) != 0x71 => Some(Key::Rename),
+        0x51 => Some(Key::Quick),
         _ => nav(vk).map(Key::Move),
     }
 }
@@ -170,6 +173,8 @@ enum Row {
     Saved(usize),
     Num(usize),
     Fine(usize),
+    /// A saved look outside the Saved looks page (on the quick menu).
+    Look(usize),
 }
 
 const SYNONYMS: [(&str, &[&str]); 21] = [
@@ -264,8 +269,160 @@ const SUB: usize = 900;
 const NUMBER: usize = 800;
 const ALL_VALUES: usize = 29;
 const TOP: usize = 12;
+/// Rows of Menu > Keys > Quick menu.
+const QUICK_OPEN: usize = 271;
+const QUICK_KEY: usize = 272;
+const QUICK_PAD: usize = 273;
+const QUICK_CLEAR: usize = 274;
+/// The Quick menu page itself (in Keys), the one page that can't go on the quick menu.
+const QUICK_SECTION: usize = 40;
+/// Saved looks, positions and people on the quick menu: these plus the slot number.
+const QUICK_LOOK: usize = 1000;
+const QUICK_PLACE: usize = 1100;
+const QUICK_PERSON: usize = 1200;
 
-const SECTIONS: [(&str, &str, &[usize]); 40] = [
+/// The name of an on/off row without its state, or None for a row that is not on/off.
+fn on_off_name(m: &Menu, i: usize) -> Option<String> {
+    let l = row_label(m, &Row::Action(i));
+    [tr("on"), "on", tr("off"), "off"].iter().find_map(|s| l.strip_suffix(s)?.strip_suffix(": ")).map(|n| n.replace(": ", " - "))
+}
+
+/// A row's name for a status line: no on/off state, no arrow.
+fn row_name(m: &Menu, i: usize) -> String {
+    on_off_name(m, i).unwrap_or_else(|| row_view(row_label(m, &Row::Action(i))).0.trim().to_string())
+}
+
+/// Any action row or page of the menu can go on the quick menu (pages as SUB + their number),
+/// except the quick menu's own.
+pub(crate) fn quick_option(i: usize) -> bool {
+    match i {
+        QUICK_OPEN..=QUICK_CLEAR => false,
+        QUICK_PERSON.. => i - QUICK_PERSON < crate::people::SAVED_COUNT,
+        QUICK_PLACE.. => i - QUICK_PLACE < crate::positions::COUNT,
+        QUICK_LOOK.. => i - QUICK_LOOK < crate::outfit::LOOKS,
+        SUB.. => i - SUB < SECTIONS.len() && i - SUB != QUICK_SECTION,
+        _ => i < NUMBER && SECTIONS.iter().any(|s| s.2.contains(&i)),
+    }
+}
+
+/// What the quick menu stores for a row: its action, SUB + the page it opens, or a saved slot.
+fn quick_id(m: &Menu, r: &Row) -> Option<usize> {
+    match *r {
+        Row::Action(i) => Some(i),
+        Row::Section(k) => Some(SUB + k),
+        Row::Slot(k) => Some(QUICK_PLACE + k),
+        Row::Saved(k) => Some(QUICK_PERSON + k),
+        Row::Look(k) => Some(QUICK_LOOK + k),
+        Row::Car(k) if k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172) => Some(QUICK_LOOK + k - 2),
+        _ => None,
+    }
+}
+
+/// The row the quick menu shows for what it stores.
+fn quick_row(i: usize) -> Row {
+    match i {
+        QUICK_PERSON.. => Row::Saved(i - QUICK_PERSON),
+        QUICK_PLACE.. => Row::Slot(i - QUICK_PLACE),
+        QUICK_LOOK.. => Row::Look(i - QUICK_LOOK),
+        _ => item_row(i),
+    }
+}
+
+/// On the quick menu's own page (not a page opened from one of its rows).
+fn on_quick_page(m: &Menu) -> bool {
+    m.quick && m.at.is_none() && m.pick.is_none() && !m.slots && !m.saved && m.cars.is_none() && m.var.is_none() && m.fine.is_none()
+}
+
+/// Q (controller: X) on a row: adds it to the quick menu or takes it off.
+fn quick_toggle(m: &mut Menu, r: &Row) -> String {
+    let Some(i) = quick_id(m, r).filter(|&i| quick_option(i)) else { return tr("This row can't go on the quick menu").into() };
+    let name = match *r {
+        Row::Action(i) => row_name(m, i),
+        Row::Section(k) => tr(SECTIONS[k].0).to_string(),
+        _ => {
+            let l = row_label(m, r);
+            l.strip_suffix(": on").unwrap_or(&l).to_string()
+        }
+    };
+    match crate::quick::toggle(i) {
+        crate::quick::Toggled::Removed => {
+            if on_quick_page(m) {
+                rebuild(m);
+                let level = m.sel.len() - 1;
+                m.sel[level] = m.sel[level].min(m.rows.len().saturating_sub(1));
+            }
+            format!("{}: {name}", tr("Taken off the quick menu"))
+        }
+        crate::quick::Toggled::Full => format!("{} ({})", tr("The quick menu is full"), crate::quick::MAX),
+        crate::quick::Toggled::Added(n) if crate::quick::has_trigger() => format!("{} ({n}/{}): {name}", tr("Added to the quick menu"), crate::quick::MAX),
+        crate::quick::Toggled::Added(n) => format!("{} ({n}/{}): {name} ({})", tr("Added to the quick menu"), crate::quick::MAX, tr("set its key in Menu > Keys > Quick menu")),
+    }
+}
+
+/// Opens the menu on the quick menu's page (straight from the game).
+fn open_quick(m: &mut Menu) {
+    m.open = true;
+    OPEN.store(true, Ordering::Relaxed);
+    end_search(m);
+    if m.cats[0].is_empty() {
+        load_all(m);
+    }
+    go_to(m, None, Row::Search);
+    m.quick = true;
+    m.sel = vec![0, 0];
+    rebuild(m);
+    m.status = if m.rows.is_empty() { tr("The quick menu is empty: Q (controller: X) on any row adds it").into() } else { String::new() };
+}
+
+/// The quick menu's key or combo: opens the quick menu, or closes the menu when it shows it.
+fn quick_key(m: &mut Menu) {
+    if m.open && on_quick_page(m) {
+        m.open = false;
+        OPEN.store(false, Ordering::Relaxed);
+        end_search(m);
+        leave_quick(m);
+    } else {
+        open_quick(m);
+    }
+}
+
+/// A quick menu opened straight from the game is not where F8 opens the menu next time.
+fn leave_quick(m: &mut Menu) {
+    if m.quick && m.section.is_none() {
+        m.quick = false;
+        m.sel = vec![0];
+        rebuild(m);
+    }
+}
+
+fn quick_label(i: usize) -> String {
+    match i {
+        QUICK_OPEN => format!("{}  \u{25b8}  ({}/{})", tr("Open the quick menu"), crate::quick::items().len(), crate::quick::MAX),
+        QUICK_KEY => format!("{}: {}", tr("Quick menu key"), crate::quick::key_label()),
+        QUICK_PAD => format!("{}: {}", tr("Quick menu on controller"), crate::quick::pad_label()),
+        _ => tr("Clear the quick menu").into(),
+    }
+}
+
+/// Enter, Left or Right on a Quick menu settings row.
+fn quick_step(i: usize, fwd: bool) -> String {
+    match i {
+        QUICK_KEY => {
+            crate::quick::step_key(fwd);
+        }
+        QUICK_PAD => {
+            crate::quick::step_pad(fwd);
+        }
+        QUICK_CLEAR => {
+            crate::quick::clear();
+            return tr("Quick menu cleared").into();
+        }
+        _ => {}
+    }
+    quick_label(i)
+}
+
+const SECTIONS: [(&str, &str, &[usize]); 41] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 29, 51, TOGGLE + 16, SUB + 27]),
     ("Weapons", "Pick any weapon, give all, ammo, bullets, weapons anywhere, carry all, no spread, loadout, care", &[190, 49, 27, TOGGLE, 199, SUB + 13, TOGGLE + 24, 192, 191, 197, 198, 200, 194, 195, SUB + 32]),
     ("Vehicles", "My vehicles, customise, tuning, looks, controls; spawn, air spawn, get in, bring, lock, remove", &[SUB + 14, 202, SUB + 15, SUB + 16, SUB + 17, 2, 203, 10, 204, 3, 40, 4, 11, SUB + 33]),
@@ -290,7 +447,7 @@ const SECTIONS: [(&str, &str, &[usize]); 40] = [
     ("Traffic", "Remove people, remove traffic, no trains, boats or random police, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, 223, 224, 225, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
-    ("Keys", "Rebind the menu keys", &[92, 93, 99, 8]),
+    ("Keys", "Rebind the menu keys", &[92, 93, 99, 8, SUB + 40]),
     ("Game speed", "Slow motion, stop time, reset; the speed itself is in World values", &[148, 149, 150]),
     ("Graphics", "Vignette, depth of field, motion blur, colour filter, white balance, chromatic aberration, tint", &[TOGGLE + 43, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
     ("Player values", "Noclip and fly speed, to the hundredth", &[NUMBER + crate::values::FLY]),
@@ -306,6 +463,7 @@ const SECTIONS: [(&str, &str, &[usize]); 40] = [
     ("Chaos", "Random weapons for NPCs, random vehicles near you (the oldest go first), one row that removes what Chaos made", &[237, 238, 239, 240, 241, NUMBER + crate::values::CHAOS, NUMBER + crate::values::CHAOS + 1, NUMBER + crate::values::CHAOS + 2, NUMBER + crate::values::CHAOS + 3]),
     ("Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", &[SUB + 39, 269, 234, 270, 233, 61, 48]),
     ("Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", &[260, 261, 262, 263, 264, 265, 266, 267, 268]),
+    ("Quick menu", "Up to 10 menu rows you pick, opened from the game with one key or controller combo", &[271, 272, 273, 274]),
 ];
 const CLOTHES: usize = 19;
 const BODY: usize = 20;
@@ -408,6 +566,7 @@ struct Menu {
     index: Vec<Found>,
     search: Option<Search>,
     saved: bool,
+    quick: bool,
     fine: Option<usize>,
     entry: Option<Typing>,
     trail: Vec<Option<usize>>,
@@ -454,6 +613,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     index: Vec::new(),
     search: None,
     saved: false,
+    quick: false,
     fine: None,
     entry: None,
     trail: Vec::new(),
@@ -749,6 +909,11 @@ fn rebuild(m: &mut Menu) {
         };
         return;
     }
+    if m.quick && m.at.is_none() {
+        let h = *HERE.lock().unwrap();
+        m.rows = crate::quick::items().into_iter().filter(|&i| applies(i, &h)).map(quick_row).collect();
+        return;
+    }
     let Some(kind) = m.at else {
         m.rows = match m.section {
             Some(k) => {
@@ -806,6 +971,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
         Row::Section(k) => format!("{}  \u{25b8}", tr(SECTIONS[*k].0)),
         Row::Search => tr("Search").into(),
         Row::Slot(k) => named(Named::Place, *k, crate::positions::label(*k)),
+        Row::Look(k) if crate::outfit::look_is_now(*k) => format!("{}: on", named(Named::Look, *k, crate::outfit::look_label(*k))),
+        Row::Look(k) => named(Named::Look, *k, crate::outfit::look_label(*k)),
         Row::Saved(k) => named(Named::Person, *k, crate::people::saved_label(*k)),
         Row::Num(i) => crate::values::num(*i).map_or(String::new(), |n| format!("{}: {}", crate::values::label(&n), crate::values::shown(*i))),
         Row::Fine(k) => crate::values::fine_label(m.fine.unwrap_or(0), *k),
@@ -908,6 +1075,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             173 => format!("{}  \u{25b8}", tr("What you wear")),
             175 => format!("{}  \u{25b8}", tr("Skin pieces")),
             k @ 151..=158 => crate::toggles::graphics_label(k - 151),
+            k @ QUICK_OPEN..=QUICK_CLEAR => quick_label(k),
             159 => tr("Reset colours").into(),
             161 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::HIDE_PROMPTS]), if crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) { "on" } else { "off" }),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { tr("on") } else { tr("off") }),
@@ -1110,6 +1278,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         k @ 151..=158 => crate::toggles::step_graphics(k - 151, true),
         159 => crate::toggles::reset_graphics(),
         161 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::HIDE_PROMPTS]), if crate::toggles::toggle(crate::toggles::HIDE_PROMPTS) { tr("on") } else { tr("off") }),
+        k @ QUICK_KEY..=QUICK_CLEAR => quick_step(k, true),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => tr("get out of the car first").into(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
         40 => match crate::spawn::nearest_vehicle(g, 3.0) {
@@ -1444,6 +1613,8 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
         99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
         8 => at(crate::hotkey::act_choice(), crate::hotkey::PAD_CHOICES.len()),
+        QUICK_KEY => at(crate::quick::key_at(), crate::quick::KEYS.len()),
+        QUICK_PAD => at(crate::quick::pad_at(), crate::hotkey::PAD_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
         31 => at1(TIME.load(Ordering::Relaxed), HOURS),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
@@ -1474,6 +1645,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         98 => crate::lang::step(false),
         99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(false)),
         8 => format!("{}: {}", tr(ROOT[8]), crate::hotkey::step_act(false)),
+        k @ (QUICK_KEY | QUICK_PAD) => quick_step(k, false),
         52 => crate::wanted::prev_crime_tier(),
         31 => time_of_day(g, false),
         12 => dirt_colour(g, false),
@@ -1702,6 +1874,7 @@ fn row_key(r: &Row) -> usize {
 pub fn tick(g: &Game) {
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
     let press = KEYS.lock().unwrap().pop_front();
+    let quick_pressed = crate::quick::key_pressed();
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
     refresh_here(g);
@@ -1738,6 +1911,9 @@ pub fn tick(g: &Game) {
         if edge[0] {
             m.open = !m.open;
             OPEN.store(m.open, Ordering::Relaxed);
+            if m.open {
+                leave_quick(&mut m);
+            }
             end_search(&mut m);
             KEYS.lock().unwrap().clear();
             if m.open && m.cats[0].is_empty() {
@@ -1752,6 +1928,10 @@ pub fn tick(g: &Game) {
                 *PROMPT.lock().unwrap() = None;
                 go_to(&mut m, section, Row::Action(action));
             }
+        }
+        if quick_pressed {
+            quick_key(&mut m);
+            KEYS.lock().unwrap().clear();
         }
         if !m.open {
             wake(false);
@@ -1769,6 +1949,7 @@ pub fn tick(g: &Game) {
             if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
             if press == Some(Key::Tab) { start_search(&mut m) }
             if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
+            if press == Some(Key::Quick) && let Some(r) = m.rows.get(m.sel[level]).cloned() { m.status = quick_toggle(&mut m, &r) }
             let on_slider = match m.rows.get(m.sel[level]) {
                 Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
                 _ => None,
@@ -1794,7 +1975,7 @@ pub fn tick(g: &Game) {
                     m.cars = Some((p, (f.rows)(g, p)));
                 } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
                 } else if m.var_group.take().is_some() {
-                } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
+                } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() && !std::mem::take(&mut m.quick) {
                     m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
                 }
                 rebuild(&mut m);
@@ -1836,6 +2017,7 @@ fn set_search(m: &mut Menu, text: String) {
 
 fn go_to(m: &mut Menu, section: Option<usize>, row: Row) {
     (m.at, m.var, m.var_group, m.cars, m.pick, m.slots, m.saved, m.fine) = (None, None, None, None, None, false, false, None);
+    m.quick = false;
     m.path.clear();
     m.trail.clear();
     m.section = None;
@@ -2028,6 +2210,7 @@ fn rename(m: &mut Menu, r: &Row) {
         Row::Slot(k) => Some((Named::Place, k)),
         Row::Saved(k) => Some((Named::Person, k)),
         Row::Car(k) if k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172) => Some((Named::Look, k - 2)),
+        Row::Look(k) => Some((Named::Look, k)),
         _ => None,
     };
     match slot {
@@ -2142,6 +2325,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
                 rebuild(m);
             }
         }
+        Row::Section(k) if on_quick_page(m) => go_to(m, Some(k), Row::Search),
         Row::Section(k) => {
             if k == CLOCK_PAGE {
                 std::thread::spawn(crate::sky::refresh);
@@ -2312,6 +2496,11 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             rebuild(m);
         }
         Row::Car(k) if k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172) && (right || !filled(&crate::outfit::look_label(k - 2))) => ask_name(m, Named::Look, k - 2, true),
+        Row::Look(k) if right || !filled(&crate::outfit::look_label(k)) => ask_name(m, Named::Look, k, true),
+        Row::Look(k) => {
+            let g = *g;
+            job = Some(Box::new(move || crate::outfit::look_activate(&g, k, right)));
+        }
         Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => {
             let g = *g;
             job = Some(Box::new(move || match k {
@@ -2363,6 +2552,11 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
         }
         Row::Action(i @ (50 | 65 | 79)) => {
             m.pick = Some(match i { 50 => 0, 65 => 1, _ => 2 });
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Action(QUICK_OPEN) => {
+            m.quick = true;
             m.sel.push(0);
             rebuild(m);
         }
@@ -2468,11 +2662,17 @@ fn help(m: &Menu, r: &Row) -> &'static str {
 }
 
 fn hint_of(m: &Menu, r: &Row) -> String {
-    let named = matches!(r, Row::Slot(_) | Row::Saved(_)) || matches!(r, Row::Car(k) if *k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172));
+    let named = matches!(r, Row::Slot(_) | Row::Saved(_) | Row::Look(_)) || matches!(r, Row::Car(k) if *k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172));
     match r {
         Row::Num(i) => format!("{} {}", crate::values::hint(*i), tr("Left / Right change it; Enter or A: step, typing, reset.")),
         Row::Fine(k) => format!("{}. {}", crate::values::fine_hint(*k), m.fine.map_or(String::new(), crate::values::hint)),
         _ if named => format!("{} {}", help(m, r), tr("F2 renames it (keyboard).")),
+        _ if let Some(i) = quick_id(m, r)
+            && quick_option(i) =>
+        {
+            let what = if crate::quick::contains(i) { tr("Q or X: take it off the quick menu.") } else { tr("Q or X: add it to the quick menu.") };
+            format!("{} {what}", help(m, r)).trim_start().to_string()
+        }
         _ => help(m, r).to_string(),
     }
 }
@@ -2557,6 +2757,10 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             245 => "Off, logos and intros, or every video (the menu's background videos too): the launcher's own movie skip (Darner, VIctory), from its next start",
             246 => "The opening scenes play at 100 times speed, the game's own switch; it only matters while the opening is ahead (saved)",
             244 => "Your position X / Y / Z, heading, the game's clock and frames per second on one line at the bottom (menu closed; saved)",
+            QUICK_OPEN => "Your picked rows, up to 10: Q (controller: X) on any row adds it or takes it off",
+            QUICK_KEY => "Left / Right: the F-key that opens the quick menu from the game (saved)",
+            QUICK_PAD => "Left / Right: buttons held together open the quick menu (saved); each still does its own thing in the game",
+            QUICK_CLEAR => "Takes every row off the quick menu",
             k @ 223..=225 => ["No new trains run on the tracks (the game's own switch); ones already out ride on (saved)", "No new boats sail around you (the game's own switch); ones already out stay (saved)", "The game makes no new police walking or driving around; a wanted level still sends them (saved)" ][k - 223],
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
@@ -2658,6 +2862,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
         Row::Car(0) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Puts on the next saved look; again for the one after",
         Row::Car(1) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Puts on the saved look before; again for the one before that",
         Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Enter: wear this look (empty: save what you wear); Right: save what you wear over it",
+        Row::Look(_) => "Enter: wear this look (empty: save what you wear); Right: save what you wear over it",
         Row::Car(0) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Puts on the outfit after the one on now; again for the next",
         Row::Car(1) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Puts on the outfit before the one on now; again for the one before",
         Row::Car(2) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Your whole look from before the first outfit you picked here",
@@ -2889,6 +3094,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 let title = match (m.at, m.section) {
                     _ if m.slots => tr(ROOT[7]).to_string(),
                     _ if m.saved => tr(ROOT[89]).to_string(),
+                    _ if on_quick_page(&m) => tr("Quick menu").to_string(),
                     _ if m.cars.as_ref().is_some_and(|c| c.0 == 160) => tr("Outfits").to_string(),
                     _ if m.cars.as_ref().is_some_and(|c| c.0 == 172) => tr("Saved looks").to_string(),
                     _ if m.cars.as_ref().is_some_and(|c| c.0 == 173) => tr("What you wear").to_string(),
@@ -3573,6 +3779,9 @@ pub fn remote(what: &str) -> String {
             let mut m = MENU.lock().unwrap();
             m.open = what == "open";
             OPEN.store(m.open, Ordering::Relaxed);
+            if m.open {
+                leave_quick(&mut m);
+            }
             end_search(&mut m);
             if m.open && m.cats[0].is_empty() {
                 load_all(&mut m);
@@ -3607,6 +3816,12 @@ pub fn remote(what: &str) -> String {
         "home" => Key::Jump(i32::MIN),
         "end" => Key::Jump(i32::MAX),
         "rename" => Key::Rename,
+        "pick" => Key::Quick,
+        "quick" => {
+            let mut m = MENU.lock().unwrap();
+            quick_key(&mut m);
+            return if m.open { "quick menu" } else { "close" }.into();
+        }
         t if t.starts_with("type:") => {
             KEYS.lock().unwrap().extend(t[5..].chars().map(|c| if c == '\u{8}' { Key::Bksp } else { Key::Char(c) }));
             return what.into();
@@ -3835,6 +4050,24 @@ other=1
     }
 
     #[test]
+    fn quick_menu_takes_any_action_row() {
+        assert!([9, 26, TOGGLE + 23, 7, 2, 247].iter().all(|&i| quick_option(i)), "teleports, toggles, pages");
+        assert!([SUB + CLOTHES, SUB + 1, SUB + 24].iter().all(|&i| quick_option(i)), "pages");
+        assert_eq!(SECTIONS[QUICK_SECTION].0, "Quick menu");
+        assert!([QUICK_OPEN, QUICK_KEY, QUICK_CLEAR, SUB + QUICK_SECTION, SUB + SECTIONS.len(), NUMBER + crate::values::FLY, 999].iter().all(|&i| !quick_option(i)));
+        assert!([QUICK_LOOK, QUICK_LOOK + crate::outfit::LOOKS - 1, QUICK_PLACE + 9, QUICK_PERSON].iter().all(|&i| quick_option(i)), "saved slots");
+        assert!(![QUICK_LOOK + crate::outfit::LOOKS, QUICK_PLACE + crate::positions::COUNT, QUICK_PERSON + crate::people::SAVED_COUNT].iter().any(|&i| quick_option(i)));
+        let r = |i| quick_row(i);
+        assert!(matches!((r(QUICK_LOOK + 3), r(QUICK_PLACE + 2), r(QUICK_PERSON + 1), r(SUB + CLOTHES), r(9)), (Row::Look(3), Row::Slot(2), Row::Saved(1), Row::Section(CLOTHES), Row::Action(9))));
+        let m = MENU.lock().unwrap();
+        assert_eq!((quick_id(&m, &Row::Section(CLOTHES)), quick_id(&m, &Row::Action(9)), quick_id(&m, &Row::Search)), (Some(SUB + CLOTHES), Some(9), None));
+        assert_eq!((quick_id(&m, &Row::Slot(4)), quick_id(&m, &Row::Saved(0)), quick_id(&m, &Row::Look(7))), (Some(QUICK_PLACE + 4), Some(QUICK_PERSON), Some(QUICK_LOOK + 7)));
+        assert_eq!(row_name(&m, 26), "Invincible (god mode)");
+        assert_eq!(row_name(&m, 61), "Bodyguards - no clothes");
+        assert_eq!(quick_label(QUICK_PAD), "Quick menu on controller: Off");
+    }
+
+    #[test]
     fn keys_cycle_and_skip_the_other() {
         use std::sync::atomic::AtomicU16;
         let (a, b) = (AtomicU16::new(0x7a), AtomicU16::new(0x7b));
@@ -3908,7 +4141,7 @@ other=1
             v.extend(crate::animal::english());
             v.extend(crate::owned::english());
             v.extend(["Mixed", "Mixed (each guard his own)"]);
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270]).map(Row::Action));
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274]).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }
