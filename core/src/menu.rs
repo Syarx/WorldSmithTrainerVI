@@ -290,7 +290,7 @@ const SECTIONS: [(&str, &str, &[usize]); 40] = [
     ("Traffic", "Remove people, remove traffic, no trains, boats or random police, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, 223, 224, 225, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
-    ("Keys", "Rebind the menu keys", &[92, 93, 99, 8]),
+    ("Keys", "Rebind the menu keys", &[92, 275, 93, 99, 8]),
     ("Game speed", "Slow motion, stop time, reset; the speed itself is in World values", &[148, 149, 150]),
     ("Graphics", "Vignette, depth of field, motion blur, colour filter, white balance, chromatic aberration, tint", &[TOGGLE + 43, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
     ("Player values", "Noclip and fly speed, to the hundredth", &[NUMBER + crate::values::FLY]),
@@ -908,6 +908,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             173 => format!("{}  \u{25b8}", tr("What you wear")),
             175 => format!("{}  \u{25b8}", tr("Skin pieces")),
             k @ 151..=158 => crate::toggles::graphics_label(k - 151),
+            275 => format!("{}: {}", tr("Open the menu on controller"), crate::hotkey::open_label(crate::hotkey::open_choice())),
             159 => tr("Reset colours").into(),
             161 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::HIDE_PROMPTS]), if crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) { "on" } else { "off" }),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { tr("on") } else { tr("off") }),
@@ -1088,6 +1089,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         245 => crate::darner::next(),
         247 => crate::vehicle::into_train(g),
         248 => go_back(g),
+        275 => format!("{}: {}", tr("Open the menu on controller"), crate::hotkey::step_open(true)),
         246 if !crate::mission::opening_ok() => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::FAST_OPENING]), tr("this game version's code is not the one expected")),
         246 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::FAST_OPENING]), if crate::toggles::toggle(crate::toggles::FAST_OPENING) { tr("on") } else { tr("off") }),
         244 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::POS_FPS]), if crate::toggles::toggle(crate::toggles::POS_FPS) { tr("on") } else { tr("off") }),
@@ -1444,6 +1446,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
         99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
         8 => at(crate::hotkey::act_choice(), crate::hotkey::PAD_CHOICES.len()),
+        275 => at(crate::hotkey::open_choice(), crate::hotkey::OPEN_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
         31 => at1(TIME.load(Ordering::Relaxed), HOURS),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
@@ -1474,6 +1477,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         98 => crate::lang::step(false),
         99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(false)),
         8 => format!("{}: {}", tr(ROOT[8]), crate::hotkey::step_act(false)),
+        275 => format!("{}: {}", tr("Open the menu on controller"), crate::hotkey::step_open(false)),
         52 => crate::wanted::prev_crime_tier(),
         31 => time_of_day(g, false),
         12 => dirt_colour(g, false),
@@ -2548,6 +2552,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             199 => "Every weapon you carry to its maximum, the clip in hand too",
             200 => "Takes every weapon away",
             201 => "Left / Right: Off, Fire, Explosion, Water or Firework where each shot hits (saved)",
+            275 => "Left / Right: buttons held together open and close the menu, the controller then drives it (saved)",
             247 => "Into the nearest train within the train reach: the driver's seat if nobody drives it, else a free passenger seat; nobody is pulled out",
             248 => "Back to the spot your last teleport left (waypoint, objective, saved position, forward, up, train, teleport gun, minigame map); press again to go forward",
             245 => "Off, logos and intros, or every video (the menu's background videos too): the launcher's own movie skip (Darner, VIctory), from its next start",
@@ -3866,7 +3871,7 @@ other=1
         v.extend(crate::values::english());
         v.extend(["Field of view", "Reset field of view", "Hide me", "Game speed", "Stop time", "Reset speed", "Unstick me"]);
         v.extend(toggles::GRAPHICS.iter().map(|g| g.0).chain(["Reset colours", "Colours back to the game's"]));
-        v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
+        v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down", "D-pad left"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
         v.extend(PEOPLE_WORDS);
         v.extend(crate::people::GUARD_PRESETS.iter().map(|p| p.0).filter(|n| !n.contains("Mandy") && !n.contains("Vicki")).chain(["woman", "Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", "Pick from every model", "Bodyguards invincible", "Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", "Bodyguards added:"]));
@@ -3904,7 +3909,7 @@ other=1
             v.extend(crate::animal::english());
             v.extend(crate::owned::english());
             v.extend(["Mixed", "Mixed (each guard his own)"]);
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270]).map(Row::Action));
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 275]).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }

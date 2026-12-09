@@ -1,6 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-use crate::hotkey::{PAD_A, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_RB, PAD_Y};
+use crate::hotkey::{PAD_A, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_OPEN, PAD_Y};
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
@@ -194,16 +194,18 @@ fn run() {
         stale &= held;
         let now = Instant::now();
         let open = crate::menu::is_open();
-        if held & PAD_RB != 0 && down & PAD_DPAD_LEFT != 0 {
+        let combo = PAD_OPEN.load(Ordering::Relaxed);
+        if held & combo == combo && down & combo != 0 {
+            let name = crate::hotkey::open_label(crate::hotkey::open_choice());
             if open && active() {
                 crate::menu::remote("close");
-                log!("pad: RB + D-pad left closes the menu");
+                log!("pad: {name} closes the menu");
             } else {
                 if !open {
                     crate::menu::remote("open");
                 }
                 ACTIVE.store(true, Ordering::Relaxed);
-                log!("pad: RB + D-pad left: the controller drives the menu");
+                log!("pad: {name}: the controller drives the menu");
             }
             grace_until = now + GRACE;
             stale = held;
