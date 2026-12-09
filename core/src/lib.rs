@@ -21,6 +21,7 @@ mod car;
 mod character;
 mod custom;
 mod darner;
+mod dualsense;
 mod esp;
 mod flycar;
 mod fov;
@@ -126,6 +127,7 @@ pub extern "C" fn ws_stop() {
     hide::remove();
     speed::remove();
     mission::set_opening(false);
+    dualsense::stop();
     padmenu::stop();
     menu::remove();
     esp::remove();
@@ -154,6 +156,7 @@ fn run() {
     gamethread::install(&g);
     scriptthread::install(&g);
     menu::install();
+    dualsense::start();
     padmenu::start(&g);
     esp::install(&g);
     let mut steady = 0;

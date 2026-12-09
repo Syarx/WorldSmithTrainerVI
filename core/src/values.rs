@@ -51,6 +51,7 @@ pub const HOSTILE: usize = 31;
 pub const CHAOS: usize = 34;
 pub const MENU_SPEED: usize = 38;
 pub const TRAIN_REACH: usize = 39;
+pub const MENU_SCALE: usize = 40;
 
 const fn plain(key: &'static str, label: &'static str, hint: &'static str, unit: &'static str, default: f32, tested: (f32, f32), limits: (f32, f32), whole: bool, step: f32, id: usize) -> Num {
     Num {
@@ -131,7 +132,7 @@ const fn jiggle(key: &'static str, label: &'static str, hint: &'static str, test
     }
 }
 
-pub const BUILTIN: [Num; 40] = [
+pub const BUILTIN: [Num; 41] = [
     Num {
         key: "fly",
         label: "Noclip / fly speed",
@@ -264,6 +265,26 @@ pub const BUILTIN: [Num; 40] = [
         get: |_| Some(crate::vehicle::TRAIN_REACH.get()),
         set: |_, _, v| {
             crate::vehicle::TRAIN_REACH.put(v.unwrap_or(BUILTIN[TRAIN_REACH].default));
+            Ok(())
+        },
+    },
+    Num {
+        key: "menu_scale",
+        label: "Menu size",
+        hint: "Makes the menu, its key line and its hints this much bigger or smaller; 1x follows the window's height.",
+        unit: "x",
+        default: 1.0,
+        tested: (0.7, 1.5),
+        limits: (0.7, 1.5),
+        whole: false,
+        step: 0.1,
+        game: false,
+        signed: false,
+        note: |_| String::new(),
+        id: 0,
+        get: |_| Some(crate::menu::SCALE.get()),
+        set: |_, _, v| {
+            crate::menu::SCALE.put(v.unwrap_or(BUILTIN[MENU_SCALE].default));
             Ok(())
         },
     },

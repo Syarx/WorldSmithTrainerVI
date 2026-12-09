@@ -9,7 +9,8 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [features]
-embed = []
+embed = ["dep:worldsmith-core", "worldsmith-core/embed"]
 
 [dependencies]
 windows-sys.workspace = true
+worldsmith-core = { path = "../core", default-features = false, optional = true }

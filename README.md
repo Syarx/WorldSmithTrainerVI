@@ -47,7 +47,7 @@ copies the mod in, and tells you where it went:
   Done. Start the game and press F8 to open the menu.
 ```
 
-**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
+**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left. The first time, a banner at the top names the key until you open the menu once.
 
 **Updating:** download the new zip and run its `Install.cmd`. It replaces the old version and keeps
 your settings.
@@ -244,13 +244,17 @@ Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are 
 
 | Button | |
 |---|---|
-| **RB + D-pad left** | open / close the menu (the controller drives it) |
-| **D-pad ↑ ↓** | move (hold to scroll) |
-| **D-pad → / A** | open, run, switch |
-| **D-pad ←** | back, or less on a slider |
+| **RB + D-pad left** | open / close the menu (the controller drives it; Menu › Keys: pick another combo) |
+| **D-pad ↑ ↓ / left stick ↑ ↓** | move (hold to scroll) |
+| **D-pad → / A** | open, run, switch (on a saved look, position or person, A uses it and D-pad → saves over it) |
+| **D-pad ← / left stick ←** | back, or less on a slider |
 | **B** | back (closes on the first page) |
 | **Y** | search |
 | **RB + D-pad down** | first person (not while the controller drives the menu; Menu › Keys: pick another or Off) |
+
+**PlayStation pads** (DualSense, DualSense Edge, DualShock 4, over USB or Bluetooth) work without
+Steam Input or DS4Windows: Cross = A, Circle = B, Square = X, Triangle = Y, L1 / R1 = LB / RB,
+L2 / R2 = LT / RT, so **R1 + D-pad left** opens the menu.
 
 **Quick menu**: press **Q** (controller: **X**) on any menu row (teleport to waypoint, god mode,
 noclip, ...), page (Clothes, Vehicle tuning, ...) or saved look, position or person to add it to

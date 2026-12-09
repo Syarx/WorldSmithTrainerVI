@@ -78,7 +78,7 @@ fn key_free(vk: u16) -> bool {
 
 /// Not the first person or prompt combo (the combo that opens the quick menu then does nothing).
 pub fn pad_free(mask: u32) -> bool {
-    mask == 0 || ![PAD_FP.load(Ordering::Relaxed), PAD_ACT.load(Ordering::Relaxed)].contains(&mask)
+    mask == 0 || ![PAD_FP.load(Ordering::Relaxed), PAD_ACT.load(Ordering::Relaxed), crate::hotkey::PAD_OPEN.load(Ordering::Relaxed)].contains(&mask)
 }
 
 fn step<T: Copy>(list: &[T], at: usize, fwd: bool, free: impl Fn(T) -> bool) -> usize {
