@@ -246,7 +246,7 @@ Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are 
 |---|---|
 | **RB + D-pad left** | open / close the menu (the controller drives it) |
 | **D-pad ↑ ↓** | move (hold to scroll) |
-| **D-pad → / A** | open, run, switch |
+| **D-pad → / A** | open, run, switch (on a saved look, position or person, A uses it and D-pad → saves over it) |
 | **D-pad ←** | back, or less on a slider |
 | **B** | back (closes on the first page) |
 | **Y** | search |

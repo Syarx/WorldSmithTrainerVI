@@ -2069,10 +2069,6 @@ fn reopen_page(m: &mut Menu) {
     m.sel[l] = sel.min(n.saturating_sub(1));
 }
 
-pub(crate) fn on_number() -> bool {
-    let m = MENU.lock().unwrap();
-    m.entry.is_none() && m.search.is_none() && matches!(m.rows.get(*m.sel.last().unwrap_or(&0)), Some(Row::Num(_) | Row::Fine(0)))
-}
 
 fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOnce() -> String>> {
     let s = m.search.as_mut()?;

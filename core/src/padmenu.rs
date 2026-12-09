@@ -233,7 +233,7 @@ fn run() {
             crate::menu::remote(k);
             repeat_at = now + REPEAT;
         }
-        for (bit, k) in [(PAD_A, if crate::menu::on_number() { "run" } else { "enter" }), (PAD_Y, "tab")] {
+        for (bit, k) in [(PAD_A, "run"), (PAD_Y, "tab")] {
             if down & bit != 0 {
                 crate::menu::remote(k);
             }
