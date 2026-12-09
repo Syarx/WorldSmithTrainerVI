@@ -273,7 +273,6 @@ pub(crate) fn add_record(g: &Game, veh: u64, full: bool) -> Option<u32> {
 
 pub fn make_mine(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
     let name = model_name(veh).ok_or(tr("unknown model (not in vehicles.txt)"))?;
-    let hash = joaat(&format!("vehiclespec_{name}_base_spec_item"));
     let all = items(g, ped);
     let owner = cars(&all)
         .iter()
@@ -281,6 +280,13 @@ pub fn make_mine(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
         .find_map(|c| read::<u32>(c.ptr + 0x58))
         .ok_or(tr("no active car out: take your active car out once, so the mod knows who you are"))?;
     let (garage, spot) = free_spot(&all).ok_or(tr("no free garage spot"))?;
+    let (_, key) = park_world_car(g, ped, veh, garage.item, garage.property, joaat(&format!("slotid_vehicle_{spot}")), owner)?;
+    Ok(format!("{name} is yours, as it looks: spot {spot} of garage {:08x} (record {key:08x})", garage.property))
+}
+
+pub fn park_world_car(g: &Game, ped: u64, veh: u64, garage: u64, property: u32, slot: u32, owner: u32) -> Result<(u64, u32), String> {
+    let name = model_name(veh).ok_or(tr("unknown model (not in vehicles.txt)"))?;
+    let hash = joaat(&format!("vehiclespec_{name}_base_spec_item"));
     crate::spawn::clear_slot(g, veh, crate::spawn::TRACKER_SLOT);
     let key = add_record(g, veh, true).ok_or(tr("the game made no record (50 in use?)"))?;
     let mut d: VehicleData = [0; 0x38];
@@ -290,9 +296,8 @@ pub fn make_mine(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
     put(&mut d, 0x7c, STOCK_PRESET);
     d[0x80 - 0x50] = 1;
     d[0x6c - 0x50] = 0x30;
-    put(&mut d, 0x70, garage.property);
-    rebuild(g, ped, hash, &d, garage.item, joaat(&format!("slotid_vehicle_{spot}")))?;
-    Ok(format!("{name} is yours, as it looks: spot {spot} of garage {:08x} (record {key:08x})", garage.property))
+    put(&mut d, 0x70, property);
+    Ok((rebuild(g, ped, hash, &d, garage, slot)?, key))
 }
 
 pub fn tick(g: &Game) {
@@ -362,6 +367,11 @@ pub fn attach_marker(g: &Game, owner: u32, veh: u64) -> bool {
     })
     .flatten()
     .is_some()
+}
+
+pub fn hide_marker(owner: u32) -> bool {
+    let Some(m) = marker_of(owner) else { return false };
+    crate::scriptthread::call(move || crate::scriptthread::native(0x4800_14E5_4CD3_3903, &[u64::from(m), 0])).flatten().is_some()
 }
 
 fn cars_with_serial(g: &Game, serial: u32, keep: u64) -> Vec<u64> {

@@ -81,6 +81,9 @@ pub fn save() {
 
 pub fn load(g: &Game) {
     let text = crate::log::beside("settings.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    if text.is_empty() {
+        crate::menu::first_run();
+    }
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
     let on = |k: &str| get(k) == Some("1");
     let bits = get("toggles").and_then(|v| u64::from_str_radix(v, 16).ok()).unwrap_or(0);

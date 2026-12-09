@@ -188,7 +188,7 @@ fn run() {
     let (mut prev, mut repeat_at, mut grace_until) = (0u32, Instant::now(), Instant::now());
     let mut stale = 0u32;
     while crate::nap(Duration::from_millis(15)) {
-        let held = crate::hotkey::pad_buttons();
+        let held = crate::hotkey::pad_buttons() | crate::hotkey::pad_stick();
         let down = held & !prev;
         prev = held;
         stale &= held;

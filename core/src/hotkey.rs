@@ -181,6 +181,34 @@ pub fn pad_buttons() -> u32 {
     all
 }
 
+static STICK: AtomicU32 = AtomicU32::new(0);
+
+/// The left stick as the D-pad's bits for the menu. A direction turns on past half the stick's travel and off below a third of it, so a resting stick's drift never scrolls and a pushed one does not flicker.
+pub fn pad_stick() -> u32 {
+    let Some(get) = xinput() else { return 0 };
+    let before = STICK.load(Ordering::Relaxed);
+    let (on, off) = (16_384, 10_922);
+    let mut all = 0;
+    for slot in 0..4 {
+        let mut st = State::default();
+        if unsafe { get(slot, &mut st) } != 0 {
+            continue;
+        }
+        let side = |v: i32, plus: u32, minus: u32| {
+            if v > on || before & plus != 0 && v > off {
+                plus
+            } else if v < -on || before & minus != 0 && v < -off {
+                minus
+            } else {
+                0
+            }
+        };
+        all |= side(i32::from(st.gamepad.thumb_lx), PAD_DPAD_RIGHT, PAD_DPAD_LEFT) | side(i32::from(st.gamepad.thumb_ly), PAD_DPAD_UP, PAD_DPAD_DOWN);
+    }
+    STICK.store(all, Ordering::Relaxed);
+    all
+}
+
 pub fn pad_axes() -> (f32, f32, f32, f32) {
     let Some(get) = xinput() else { return (0.0, 0.0, 0.0, 0.0) };
     let mut st = State::default();

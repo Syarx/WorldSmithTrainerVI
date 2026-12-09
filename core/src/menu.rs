@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) static KEY_OPEN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x77);
 pub(crate) static KEY_ACT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x75);
+/// Menu > Menu size: the menu and its banner draw at this multiple of the size the window's height gives.
+pub(crate) static SCALE: crate::values::F32 = crate::values::F32::new(1.0);
 
 fn key_name(vk: u16) -> String {
     format!("F{}", vk.saturating_sub(0x6f))
@@ -277,7 +279,7 @@ const SECTIONS: [(&str, &str, &[usize]); 40] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip mission, skip checkpoint, auto-skip on fail, skip cutscenes, skip intro movies, fast-forward the opening", &[232, 62, TOGGLE + 28, TOGGLE + 27, 245, 246]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, position and FPS, see-through me, no black bars, vignette off or a colour", &[TOGGLE + 29, 144, 145, TOGGLE + 35, 180, TOGGLE + 36, 161, 244, TOGGLE + 33, 146, TOGGLE + 42, SUB + 26]),
-    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, NUMBER + crate::values::MENU_SPEED, SUB + 24, 80, 91, SUB + ALL_VALUES]),
+    ("Menu", "Menu position, menu size, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, NUMBER + crate::values::MENU_SPEED, NUMBER + crate::values::MENU_SCALE, SUB + 24, 80, 91, SUB + ALL_VALUES]),
     ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
     ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, 22, 34, 20, 21, 32, 72, 208, 209]),
@@ -1594,21 +1596,25 @@ fn sense(g: &Game) -> Here {
 }
 
 fn applies(i: usize, h: &Here) -> bool {
+    needs(i, h).is_none()
+}
+
+/// Why a row is not on its page right now (None when it is). The search still finds the row and says this next to it.
+fn needs(i: usize, h: &Here) -> Option<&'static str> {
     match i {
-        32 => TRACKED.load(Ordering::Relaxed),
-        30 => h.car && h.damaged,
-        36 => h.car && h.flipped,
-        37 | 38 | 39 | 40 | 12 | 14..=19 | 33 | 121 => h.car,
-        67..=70 | 72 => h.inside,
-        23 => h.wanted,
-        29 => h.hurt,
-        9 => true,
-        53 => h.route,
-        74 => h.waypoint,
-        78 => crate::swap::is_borrowed(),
-        90 => crate::outfit::active(),
-        48 => crate::people::has_guards(),
-        _ => true,
+        32 if !TRACKED.load(Ordering::Relaxed) => Some("needs the advanced tracker in this car"),
+        30 if !(h.car && h.damaged) => Some("needs a damaged car near you"),
+        36 if !(h.car && h.flipped) => Some("needs a flipped car near you"),
+        37 | 38 | 39 | 40 | 12 | 14..=19 | 33 | 121 if !h.car => Some("needs a car near you"),
+        67..=70 | 72 if !h.inside => Some("needs you in a car"),
+        23 if !h.wanted => Some("needs a wanted level"),
+        29 if !h.hurt => Some("needs you hurt"),
+        53 if !h.route => Some("needs a mission GPS route"),
+        74 if !h.waypoint => Some("needs a waypoint"),
+        78 if !crate::swap::is_borrowed() => Some("needs you in another character"),
+        90 if !crate::outfit::active() => Some("needs your clothes off first"),
+        48 if !crate::people::has_guards() => Some("needs bodyguards with you"),
+        _ => None,
     }
 }
 
@@ -1638,6 +1644,20 @@ fn refresh_here(g: &Game) {
 
 static PROMPT: Mutex<Option<(&'static str, Option<usize>, usize, std::time::Instant)>> = Mutex::new(None);
 static TOAST_CLOSED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static WELCOME_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WELCOME_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const WELCOME_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Settings calls this when it finds no settings file: the first run tells the player, once they are in the game, which key opens the menu.
+pub(crate) fn first_run() {
+    WELCOME_WAITING.store(true, Ordering::Relaxed);
+}
+
+fn welcome() -> Option<String> {
+    WELCOME_SINCE.lock().unwrap().as_ref()
+        .filter(|at| at.elapsed() < WELCOME_FOR)
+        .map(|_| tr("worldsmith is loaded: press {key} to open the menu").replacen("{key}", &key_name(KEY_OPEN.load(Ordering::Relaxed)), 1))
+}
 
 pub(crate) fn toast(s: &str) {
     *TOAST_CLOSED.lock().unwrap() = Some((s.to_string(), std::time::Instant::now()));
@@ -1678,8 +1698,13 @@ fn watch(g: &Game) {
 }
 
 fn closed_banner() -> Option<(String, bool)> {
-    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) && let Some((t, ..)) = prompt() {
-        return Some((t.to_string(), true));
+    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) {
+        if let Some((t, ..)) = prompt() {
+            return Some((t.to_string(), true));
+        }
+        if let Some(t) = welcome() {
+            return Some((t, false));
+        }
     }
     let mut r = TOAST_CLOSED.lock().unwrap();
     if r.as_ref().is_some_and(|(_, t)| t.elapsed() > std::time::Duration::from_secs(3)) {
@@ -1705,11 +1730,17 @@ fn row_key(r: &Row) -> usize {
 
 pub fn tick(g: &Game) {
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
-    let press = KEYS.lock().unwrap().pop_front();
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
+    // Every key the hook took since the last tick, in order. One a tick let a held key (Windows repeats it at about 30 a second) outrun the 20 ticks a second, and the list kept moving after the key was let go.
+    let presses: Vec<Key> = KEYS.lock().unwrap().drain(..).collect();
+    let mut jobs: Vec<Box<dyn FnOnce() -> String>> = Vec::new();
     crate::outfit::note_player(g);
     refresh_here(g);
     watch(g);
+    if WELCOME_WAITING.load(Ordering::Relaxed) && crate::game::player_ped(g).is_ok() {
+        WELCOME_WAITING.store(false, Ordering::Relaxed);
+        *WELCOME_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+        log!("menu: first run: the banner names the key that opens the menu");
+    }
     if let Some(n) = crate::world::NOTICE.lock().unwrap().take() {
         MENU.lock().unwrap().status = n.clone();
         *TOAST_CLOSED.lock().unwrap() = Some((n, std::time::Instant::now()));
@@ -1731,85 +1762,92 @@ pub fn tick(g: &Game) {
     }
     {
         let mut m = MENU.lock().unwrap();
-        let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
-        let back_key = press == Some(Key::Move(6));
-        if let Some(Key::Move(k)) = press
-            && k < 6
-        {
-            edge[k] = true;
-        }
-        m.keys = now;
-        if edge[0] {
-            m.open = !m.open;
-            OPEN.store(m.open, Ordering::Relaxed);
-            end_search(&mut m);
-            KEYS.lock().unwrap().clear();
-            if m.open && m.cats[0].is_empty() {
-                load_all(&mut m);
+        // The body runs once with no key too: the open key is polled, not queued.
+        for press in presses.into_iter().map(Some).chain(std::iter::once(None)) {
+            let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
+            let back_key = press == Some(Key::Move(6));
+            if let Some(Key::Move(k)) = press
+                && k < 6
+            {
+                edge[k] = true;
             }
-            if m.rows.is_empty() {
-                m.sel = vec![0];
-                rebuild(&mut m);
-                reopen_page(&mut m);
-            }
-            if m.open && let Some((_, section, action)) = prompt() {
-                *PROMPT.lock().unwrap() = None;
-                go_to(&mut m, section, Row::Action(action));
-            }
-        }
-        if !m.open {
-            wake(false);
-            return;
-        }
-        if m.entry.is_some() {
-            job = entry_key(g, &mut m, press);
-        } else if m.search.is_some() {
-            job = search_key(g, &mut m, press);
-        } else {
-            let n = m.rows.len().max(1);
-            let level = m.sel.len() - 1;
-            if edge[1] { m.sel[level] = (m.sel[level] + n - 1) % n }
-            if edge[2] { m.sel[level] = (m.sel[level] + 1) % n }
-            if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
-            if press == Some(Key::Tab) { start_search(&mut m) }
-            if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
-            let on_slider = match m.rows.get(m.sel[level]) {
-                Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
-                _ => None,
-            };
-            let stepper = match m.rows.get(m.sel[level]) {
-                Some(&Row::Num(i)) => Some(i),
-                Some(Row::Fine(0)) => m.fine,
-                _ => None,
-            };
-            if (edge[2 + 1] || edge[4]) && let Some(i) = stepper {
-                let (g, up) = (*g, edge[4]);
-                job = Some(Box::new(move || crate::values::more(&g, i, up)));
-            } else if edge[2 + 1] && let Some(i) = on_slider {
-                let g = *g;
-                job = Some(Box::new(move || slide_back(&g, i)));
-            } else if (edge[2 + 1] || back_key) && level > 0 {
-                m.sel.pop();
-                if m.cars.as_ref().is_some_and(|c| c.0 == 182) {
-                    m.cars = Some((181, emote_page()));
-                } else if m.fine.is_none()
-                    && let Some((f, p)) = open_pages(&m).and_then(|f| m.cars.as_ref().and_then(|c| (f.back)(c.0)).map(|p| (f, p)))
-                {
-                    m.cars = Some((p, (f.rows)(g, p)));
-                } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
-                } else if m.var_group.take().is_some() {
-                } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
-                    m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
+            m.keys = now;
+            if edge[0] {
+                m.open = !m.open;
+                OPEN.store(m.open, Ordering::Relaxed);
+                end_search(&mut m);
+                *WELCOME_SINCE.lock().unwrap() = None;
+                KEYS.lock().unwrap().clear();
+                if m.open && m.cats[0].is_empty() {
+                    load_all(&mut m);
                 }
-                rebuild(&mut m);
+                if m.rows.is_empty() {
+                    m.sel = vec![0];
+                    rebuild(&mut m);
+                    reopen_page(&mut m);
+                }
+                if m.open && let Some((_, section, action)) = prompt() {
+                    *PROMPT.lock().unwrap() = None;
+                    go_to(&mut m, section, Row::Action(action));
+                }
             }
-            if (edge[5] || edge[4] && stepper.is_none()) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
-                job = activate(g, &mut m, r, edge[4]);
+            if !m.open {
+                break;
             }
+            if m.entry.is_some() {
+                jobs.extend(entry_key(g, &mut m, press));
+            } else if m.search.is_some() {
+                jobs.extend(search_key(g, &mut m, press));
+            } else {
+                let n = m.rows.len().max(1);
+                let level = m.sel.len() - 1;
+                if edge[1] { m.sel[level] = (m.sel[level] + n - 1) % n }
+                if edge[2] { m.sel[level] = (m.sel[level] + 1) % n }
+                if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
+                if press == Some(Key::Tab) { start_search(&mut m) }
+                if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
+                let on_slider = match m.rows.get(m.sel[level]) {
+                    Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
+                    _ => None,
+                };
+                let stepper = match m.rows.get(m.sel[level]) {
+                    Some(&Row::Num(i)) => Some(i),
+                    Some(Row::Fine(0)) => m.fine,
+                    _ => None,
+                };
+                if (edge[2 + 1] || edge[4]) && let Some(i) = stepper {
+                    let (g, up) = (*g, edge[4]);
+                    jobs.push(Box::new(move || crate::values::more(&g, i, up)));
+                } else if edge[2 + 1] && let Some(i) = on_slider {
+                    let g = *g;
+                    jobs.push(Box::new(move || slide_back(&g, i)));
+                } else if (edge[2 + 1] || back_key) && level > 0 {
+                    m.sel.pop();
+                    if m.cars.as_ref().is_some_and(|c| c.0 == 182) {
+                        m.cars = Some((181, emote_page()));
+                    } else if m.fine.is_none()
+                        && let Some((f, p)) = open_pages(&m).and_then(|f| m.cars.as_ref().and_then(|c| (f.back)(c.0)).map(|p| (f, p)))
+                    {
+                        m.cars = Some((p, (f.rows)(g, p)));
+                    } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
+                    } else if m.var_group.take().is_some() {
+                    } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
+                        m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
+                    }
+                    rebuild(&mut m);
+                }
+                if (edge[5] || edge[4] && stepper.is_none()) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
+                    jobs.extend(activate(g, &mut m, r, edge[4]));
+                }
+        }
         }
         note_page(&m);
     }
-    if let Some(job) = job {
+    if !MENU.lock().unwrap().open {
+        wake(false);
+        return;
+    }
+    for job in jobs {
         MENU.lock().unwrap().status = tr("working...").into();
         let s = job();
         log!("menu: {s}");
@@ -2687,11 +2725,12 @@ fn row_view(l: String) -> (String, Tail) {
     if let Some((t, d)) = l.split_once('\t') {
         return (t.into(), Tail::Detail(d.into()));
     }
-    if let Some(t) = l.strip_suffix(": on") {
-        return (t.into(), Tail::Toggle(true));
-    }
-    if let Some(t) = l.strip_suffix(": off") {
-        return (t.into(), Tail::Toggle(false));
+    for (word, on) in [("on", true), ("off", false)] {
+        for w in [word, tr(word)] {
+            if let Some(t) = l.strip_suffix(&format!(": {w}")) {
+                return (t.into(), Tail::Toggle(on));
+            }
+        }
     }
     if let Some((t, rest)) = l.split_once("  \u{25b8}") {
         let n = rest.trim().trim_start_matches('(').trim_end_matches(')').parse().ok();
@@ -2867,7 +2906,10 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 lines.extend(s.hits.iter().enumerate().skip(first).take(win).filter_map(|(i, &h)| {
                     let f = m.index.get(h)?;
                     let (sel, l, t, g) = line(&f.row, i == s.sel);
-                    Some((sel, format!("{l}  \u{00b7} {}", section_name(f.section)), t, g))
+                    // A row the page leaves out until it makes sense says here what it waits for, instead of the page it sits on
+                    let why = match &f.row { Row::Action(k) => needs(*k, &HERE.lock().unwrap()), _ => None };
+                    let after = why.map_or_else(|| section_name(f.section).to_string(), |w| tr(w).to_string());
+                    Some((sel, format!("{l}  \u{00b7} {after}"), t, g))
                 }));
                 if s.hits.is_empty() && !s.text.trim().is_empty() {
                     lines.push((false, tr("Nothing matches. Try wanted, car, teleport").into(), Tail::None, false));
@@ -2920,18 +2962,21 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             t.as_ref().filter(|(s, at)| !s.is_empty() && (s == "working..." || at.elapsed().as_secs() < 4)).map(|(s, _)| s.clone())
         };
 
-        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
+        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5) * SCALE.get();
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let hint_lines = (hint.chars().count() as i32 + HINT_LINE - 1) / HINT_LINE;
-        let hint_h = if hint.is_empty() { 0 } else { s(14) + s(20) * hint_lines.clamp(1, 3) };
+        let screen = GetDC(std::ptr::null_mut());
+        let font = |size: i32, weight: i32, italic: bool, face: &'static str| { let face = if face == "Segoe UI" { crate::lang::font(face) } else { face }; CreateFontW(-s(size), 0, 0, 0, weight, italic as u32, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(face).as_ptr()) };
+        let f_foot = font(14, 500, false, "Segoe UI");
+        // GDI wraps the hint the same way it draws it, so the area is as tall as the text needs in every language
+        // (counting characters undersized Chinese, whose glyphs are about twice as wide as Latin ones)
+        let hint_h = if hint.is_empty() { 0 } else { s(14) + hint_height(screen, f_foot, pw - s(40), &wide(&hint)).min(s(20) * HINT_LINES) };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
         let panel_h = head + bar + rows_h + foot;
         let (w, hh) = (pw, panel_h + gap + toast_h);
 
-        let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -2942,6 +2987,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         if bmp.is_null() || bits.is_null() {
+            DeleteObject(f_foot);
             DeleteDC(dc);
             ReleaseDC(std::ptr::null_mut(), screen);
             return None;
@@ -3040,12 +3086,10 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         }
 
         let bgr = |c: u32| ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
-        let font = |size: i32, weight: i32, italic: bool, face: &'static str| { let face = if face == "Segoe UI" { crate::lang::font(face) } else { face }; CreateFontW(-s(size), 0, 0, 0, weight, italic as u32, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(face).as_ptr()) };
         let f_title = font(46, 900, true, "Segoe UI Black");
         let f_bar = font(15, 700, false, "Segoe UI");
         let f_row = font(19, 600, false, "Segoe UI");
         let f_small = font(13, 700, false, "Segoe UI");
-        let f_foot = font(14, 500, false, "Segoe UI");
         let f_arrow = font(28, 600, false, "Segoe UI");
         let f_credit = font(15, 700, false, "Segoe UI");
         SetBkMode(dc, TRANSPARENT as i32);
@@ -3155,12 +3199,28 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
         }
         let close = key_name(KEY_OPEN.load(Ordering::Relaxed));
+        SelectObject(dc, f_foot);
+        let fits = |t: &str| {
+            let t = wide(t);
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(dc, t.as_ptr(), (t.len() - 1) as i32, &mut sz);
+            sz.cx <= w - s(24)
+        };
         let keys = match foot_keys {
             1 | 2 if crate::padmenu::active() => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   A {}   B {}   Y {}   RB + \u{2190} {}", tr("Move"), tr("Change"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             2 => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   Bksp {}   Tab {}   {close} {}", tr("Move"), tr("Change"), tr("Back"), tr("Search"), tr("Close")),
             3 if crate::padmenu::active() => format!("A {}   B {}", tr("OK"), tr("Cancel")),
             3 => format!("{}   Enter {}   Esc {}", tr("Type"), tr("OK"), tr("Cancel")),
-            1 => format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}   {close} {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
+            1 => {
+                let mut keys = format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"));
+                let rest = format!("   {close} {}", tr("Close"));
+                // Page keys only when the list scrolls, and only while the line still fits
+                let page = "   PgUp/PgDn Home/End";
+                if total > lines.len() && fits(&format!("{keys}{page}{rest}")) {
+                    keys += page;
+                }
+                format!("{keys}{rest}")
+            }
             _ => format!("{}   \u{2191}\u{2193} {}   Enter {}   Esc {}", tr("Type to search"), tr("Move"), tr("Run"), tr("Cancel")),
         };
         text(&keys, rect(0, head + bar + rows_h + s(2), w, panel_h), DIM, f_foot, DT_CENTER);
@@ -3194,9 +3254,19 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     }
 }
 
+/// Height GDI needs to wrap `t` inside `width` pixels with `f`, using the same wrapping as the hint's draw call
+fn hint_height(dc: HDC, f: HFONT, width: i32, t: &[u16]) -> i32 {
+    let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
+    unsafe {
+        SelectObject(dc, f);
+        DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+    }
+    r.bottom
+}
+
 const VALUE_W: i32 = 170;
 const VALUE_ROOM: usize = 38;
-const HINT_LINE: i32 = 58;
+const HINT_LINES: i32 = 5; // a longer hint than this ends in an ellipsis rather than growing the panel further
 
 const SLIDER_VALUE: i32 = 118;
 const SLIDER_BAR: i32 = 64;
@@ -3215,7 +3285,7 @@ fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc
 
 fn paint_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
-        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
+        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5) * SCALE.get();
         let s = |v: i32| (v as f32 * k).round() as i32;
         let (w, h) = (s(if keys { 470 } else { (36 + text.chars().count() as i32 * 10).max(380) }), s(52));
         let screen = GetDC(std::ptr::null_mut());
@@ -3490,7 +3560,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         let size = SIZE { cx: w, cy: hh };
         let mut uploaded = UPLOADED.lock().unwrap();
-        if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
+        if uploaded.as_ref().is_some_and(|(p, at, sz)| (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy) && same_pixels(p, &pixels)) {
             return;
         }
         let screen = GetDC(std::ptr::null_mut());
@@ -3516,6 +3586,19 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
+}
+
+/// The same picture: the cached `Arc` itself, or a frame the menu re-rendered without anything changing.
+/// The menu window redraws every tick while it is open, so an idle open menu would otherwise be
+/// uploaded to the window (and recomposited) 20 times a second for an identical picture.
+fn same_pixels(a: &Arc<Vec<u32>>, b: &Arc<Vec<u32>>) -> bool {
+    if Arc::ptr_eq(a, b) {
+        return true;
+    }
+    a.len() == b.len()
+        && unsafe {
+            std::slice::from_raw_parts(a.as_ptr().cast::<u8>(), a.len() * 4) == std::slice::from_raw_parts(b.as_ptr().cast::<u8>(), b.len() * 4)
+        }
 }
 
 fn stack(top: &(i32, i32, Arc<Vec<u32>>), low: &(i32, i32, Arc<Vec<u32>>)) -> (i32, i32, Arc<Vec<u32>>) {
@@ -3978,6 +4061,7 @@ other=1
 "));
     }
 
+    #[test]
     fn no_language_keeps_a_gone_string() {
         fn sources(dir: &std::path::Path, out: &mut String) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -4042,5 +4126,33 @@ other=1
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
         }
+    }
+
+    #[test]
+    fn hint_height_follows_the_text_width() {
+        unsafe {
+            let dc = GetDC(std::ptr::null_mut());
+            let f = CreateFontW(-14, 0, 0, 0, 500, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
+            let line = hint_height(dc, f, 400, &wide("One line"));
+            let long = wide("The car you drive flies: W / RT throttle, S / LT brake, Down / stick back to drop, look back with the rear view");
+            let latin = hint_height(dc, f, 400, &long);
+            let cjk = hint_height(dc, f, 400, &wide("请先存档：以任务自身的通过流程，把当前剧情任务当作已完成；只应在存档中谨慎使用"));
+            let narrow = hint_height(dc, f, 100, &long);
+            DeleteObject(f);
+            ReleaseDC(std::ptr::null_mut(), dc);
+            assert!(line > 0);
+            assert!(latin > line, "a 127-character hint does not fit one 400px line: {latin} vs {line}");
+            assert!(cjk > line, "34 Chinese characters are about twice as wide as Latin ones: {cjk} vs {line}");
+            assert!(narrow > latin, "the same hint is taller in a narrower area: {narrow} vs {latin}");
+        }
+    }
+
+    #[test]
+    fn same_pixels_sees_a_rerendered_frame() {
+        let a = Arc::new(vec![0x1122_3344u32, 0xff00_0000]);
+        assert!(same_pixels(&a, &a));
+        assert!(same_pixels(&a, &Arc::new(a.to_vec())));
+        assert!(!same_pixels(&a, &Arc::new(vec![0x1122_3344, 0xff00_0001])));
+        assert!(!same_pixels(&a, &Arc::new(vec![0x1122_3344])));
     }
 }

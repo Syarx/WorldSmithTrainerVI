@@ -15,6 +15,8 @@ rem CNF Larp: remove the winmm proxy beside larp.exe (same spots Install.cmd che
 call :cnf "%~1"
 call :cnf "%~dp0."
 call :cnf "%~dp0.."
+rem and every Larp folder Install.cmd set up (it remembers them)
+if exist "%LOCALAPPDATA%\worldsmith\larp-folders.txt" for /f "usebackq delims=" %%L in ("%LOCALAPPDATA%\worldsmith\larp-folders.txt") do call :cnf "%%L"
 if "!FOUND!"=="0" echo   worldsmith is not installed.
 echo.
 echo   Settings kept in %LOCALAPPDATA%\worldsmith ^(delete that folder to remove them too^).
