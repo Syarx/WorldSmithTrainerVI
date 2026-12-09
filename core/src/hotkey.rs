@@ -78,7 +78,7 @@ pub const PAD_Y: u32 = 0x8000;
 pub const PAD_LT: u32 = 0x1_0000;
 pub const PAD_RT: u32 = 0x2_0000;
 
-const TRIGGER_ON: u8 = 60;
+pub const TRIGGER_ON: u8 = 60;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -125,8 +125,8 @@ fn pad_held(mask: u32) -> bool {
 }
 
 pub fn pad_buttons() -> u32 {
-    let Some(get) = xinput() else { return 0 };
-    let mut all = 0;
+    let mut all = crate::dualsense::buttons_held();
+    let Some(get) = xinput() else { return all };
     for slot in 0..4 {
         let mut st = State::default();
         if unsafe { get(slot, &mut st) } != 0 {
@@ -145,10 +145,11 @@ pub fn pad_buttons() -> u32 {
 }
 
 pub fn pad_axes() -> (f32, f32, f32, f32) {
-    let Some(get) = xinput() else { return (0.0, 0.0, 0.0, 0.0) };
+    let none = || crate::dualsense::axes().unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let Some(get) = xinput() else { return none() };
     let mut st = State::default();
     if (0..4).all(|slot| unsafe { get(slot, &mut st) } != 0) {
-        return (0.0, 0.0, 0.0, 0.0);
+        return none();
     }
     let axis = |v: i16| if v.unsigned_abs() < 7849 { 0.0 } else { f32::from(v) / 32767.0 };
     let g = &st.gamepad;
