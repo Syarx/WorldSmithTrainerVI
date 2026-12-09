@@ -1,6 +1,6 @@
 # worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
-"""Build the one-DLL release: the core with its data lists built in (feature `embed`), then the
-loader carrying that core.
+"""Build the one-DLL release: the loader with the core and its data lists linked in (feature
+`embed`): one plain DLL that writes and loads nothing else at run time.
 
 The lists (model names, vehicles, liveries, ...) are made from the game, so they are never part of
 this repository: give their folder with --data. Without them only a development build can be made
@@ -26,15 +26,57 @@ if missing:
     sys.exit(f'{a.data}: missing {", ".join(missing)}')
 out = a.out
 target = ws / 'target' / 'package'
-env = dict(os.environ, WORLDSMITH_DATA=str(a.data.resolve()))
+env = dict(os.environ, WORLDSMITH_DATA=str(a.data.resolve()), WORLDSMITH_VERSION=datetime.date.today().strftime('%Y.%m.%d'))
 
 def cargo(*args, **extra):
     subprocess.run(['cargo', 'build', '--release', '--target-dir', str(target), *args], cwd=ws, check=True, env=dict(env, **extra))
 
 features = 'embed'
-cargo('-p', 'worldsmith-core', '--no-default-features', '--features', features)
-core = target / 'release' / 'worldsmith_core.dll'
-cargo('-p', 'worldsmith', '--features', 'embed', WORLDSMITH_CORE=str(core))
+subprocess.run(['cargo', 'test', '--release', '--target-dir', str(target), '-p', 'worldsmith-core', '--no-default-features', '--features', features, 'roundtrip'], cwd=ws, check=True, env=env)
+cargo('-p', 'worldsmith', '--features', features)
+
+def imports(dll):
+    """Names of the DLLs a PE file imports statically (its import directory)."""
+    import struct
+    b = dll.read_bytes()
+    pe = struct.unpack_from('<I', b, 0x3c)[0]
+    nsec, opt = struct.unpack_from('<H', b, pe + 6)[0], struct.unpack_from('<H', b, pe + 20)[0]
+    rva = struct.unpack_from('<I', b, pe + 24 + 112 + 8)[0]
+    secs = [struct.unpack_from('<IIII', b, pe + 24 + opt + 40 * i + 8) for i in range(nsec)]
+    off = lambda r: next(r - va + raw for vs, va, rs, raw in secs if va <= r < va + max(vs, rs))
+    names, i = [], off(rva)
+    while (n := struct.unpack_from('<I', b, i + 12)[0]):
+        s = off(n)
+        names.append(b[s:b.index(b'\0', s)].decode().lower())
+        i += 20
+    return names
+
+SAFE = {'kernel32.dll', 'ntdll.dll', 'user32.dll', 'gdi32.dll', 'psapi.dll', 'ws2_32.dll',
+        'bcryptprimitives.dll', 'advapi32.dll', 'bcrypt.dll', 'ole32.dll', 'shell32.dll'}
+for dll in (target / 'release' / 'worldsmith.dll',):
+    bad = [n for n in imports(dll) if n not in SAFE and not n.startswith('api-ms-win-')]
+    if bad:
+        sys.exit(f'{dll.name} imports {", ".join(bad)} statically: resolve it at runtime from System32 (tools/package.py SAFE)')
+def exports(dll):
+    """Names a PE file exports."""
+    import struct
+    b = dll.read_bytes()
+    pe = struct.unpack_from('<I', b, 0x3c)[0]
+    nsec, opt = struct.unpack_from('<H', b, pe + 6)[0], struct.unpack_from('<H', b, pe + 20)[0]
+    rva = struct.unpack_from('<I', b, pe + 24 + 112)[0]
+    secs = [struct.unpack_from('<IIII', b, pe + 24 + opt + 40 * i + 8) for i in range(nsec)]
+    off = lambda r: next(r - va + raw for vs, va, rs, raw in secs if va <= r < va + max(vs, rs))
+    e = off(rva)
+    n, names = struct.unpack_from('<I', b, e + 24)[0], struct.unpack_from('<I', b, e + 32)[0]
+    out = set()
+    for i in range(n):
+        s = off(struct.unpack_from('<I', b, off(names) + 4 * i)[0])
+        out.add(b[s:b.index(b'\0', s)].decode())
+    return out
+
+lost = set((ws / 'loader' / 'winmm-exports.txt').read_text().split()) - exports(target / 'release' / 'worldsmith.dll')
+if lost:
+    sys.exit(f'worldsmith.dll lacks {len(lost)} winmm exports, e.g. {sorted(lost)[:3]} (loader/build.rs)')
 
 commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ws, capture_output=True, text=True).stdout.strip()
 name = f'worldsmith-{datetime.date.today()}-{commit}'

@@ -44,14 +44,14 @@ pub const JIGGLE: usize = 3;
 pub const WEAPONS: usize = 6;
 pub const TUNING: usize = 12;
 pub const VEHICLE: usize = 14;
-pub const MUSIC: usize = 16;
-pub const FLY_CAR: usize = 17;
-pub const SKY: usize = 22;
-pub const PEOPLE: usize = 30;
-pub const HOSTILE: usize = 32;
-pub const CHAOS: usize = 35;
-pub const MENU_SPEED: usize = 39;
-pub const TRAIN_REACH: usize = 40;
+pub const FLY_CAR: usize = 16;
+pub const SKY: usize = 21;
+pub const PEOPLE: usize = 29;
+pub const HOSTILE: usize = 31;
+pub const CHAOS: usize = 34;
+pub const MENU_SPEED: usize = 38;
+pub const TRAIN_REACH: usize = 39;
+pub const MENU_SCALE: usize = 40;
 
 const fn plain(key: &'static str, label: &'static str, hint: &'static str, unit: &'static str, default: f32, tested: (f32, f32), limits: (f32, f32), whole: bool, step: f32, id: usize) -> Num {
     Num {
@@ -206,27 +206,6 @@ pub const BUILTIN: [Num; 41] = [
     tuning("Power boost", "Extra engine power of the vehicle you sit in, the game's own command (0 = none); the game keeps it on this vehicle.", "x", (1.0, 2.0), (0.0, 10.0), false, 0.1, 1, 1.0),
     vehicle("air_height", "Air spawn height", "How high above you Spawn aircraft in the air puts a plane or helicopter.", " m", 150.0, (50.0, 600.0), (10.0, 2000.0), 25.0, 0),
     vehicle("getin_reach", "Get in: reach", "How far Get into the nearest vehicle looks.", " m", 30.0, (5.0, 100.0), (1.0, 500.0), 5.0, 1),
-    Num {
-        key: "music_volume",
-        label: "Music volume",
-        hint: "How loud My music plays: 100% is the file's own level.",
-        unit: "%",
-        default: 100.0,
-        tested: (0.0, 100.0),
-        limits: (0.0, 100.0),
-        whole: true,
-        step: 10.0,
-        game: false,
-        signed: false,
-        note: |_| String::new(),
-        id: 0,
-        get: |_| Some(crate::music::VOLUME.get()),
-        set: |_, _, v| {
-            crate::music::VOLUME.put(v.unwrap_or(100.0));
-            crate::music::volume_changed();
-            Ok(())
-        },
-    },
     flying("flycar_takeoff", "Flying car: take-off speed", "How fast the car must go before it can lift off (65 km/h). Only the default is tried.", " m/s", 18.0, (10.0, 40.0), (1.0, 200.0), 1.0, 0),
     flying("flycar_cruise", "Flying car: cruise speed", "The speed the throttle pulls the car up to in the air; above it the air slows it. Only the default is tried.", " m/s", 65.0, (30.0, 120.0), (5.0, 500.0), 5.0, 1),
     flying("flycar_thrust", "Flying car: thrust", "How quickly the throttle adds speed in the air (and the brake takes it). Only the default is tried.", " m/s²", 7.0, (2.0, 20.0), (0.1, 100.0), 1.0, 2),
@@ -286,6 +265,26 @@ pub const BUILTIN: [Num; 41] = [
         get: |_| Some(crate::vehicle::TRAIN_REACH.get()),
         set: |_, _, v| {
             crate::vehicle::TRAIN_REACH.put(v.unwrap_or(BUILTIN[TRAIN_REACH].default));
+            Ok(())
+        },
+    },
+    Num {
+        key: "menu_scale",
+        label: "Menu size",
+        hint: "Makes the menu, its key line and its hints this much bigger or smaller; 1x follows the window's height.",
+        unit: "x",
+        default: 1.0,
+        tested: (0.7, 1.5),
+        limits: (0.7, 1.5),
+        whole: false,
+        step: 0.1,
+        game: false,
+        signed: false,
+        note: |_| String::new(),
+        id: 0,
+        get: |_| Some(crate::menu::SCALE.get()),
+        set: |_, _, v| {
+            crate::menu::SCALE.put(v.unwrap_or(BUILTIN[MENU_SCALE].default));
             Ok(())
         },
     },

@@ -32,18 +32,23 @@ for /d %%F in ("%LOCALAPPDATA%\*victory") do call :mods "%%~fF" "%%~nxF"
 if exist "%LOCALAPPDATA%\victory-side\" for /d %%F in ("%LOCALAPPDATA%\victory-side\*") do call :mods "%%~fF\victory" "VIctory fork %%~nxF"
 call :mods "%LOCALAPPDATA%\larp" "Larp"
 
-rem CNF Larp has no mods folder: drop winmm.dll next to larp.exe, which the game loads on its own.
-rem Pass its folder (or drag it onto Install.cmd), or keep this folder inside the CNF Larp folder.
+rem Larp builds keep larp.exe in a folder of the player's choosing. Found: a folder dragged onto
+rem Install.cmd, this folder or the one above it, a folder picked before (remembered in MEM), else
+rem the player picks it in a folder window (Cancel: no Larp).
+set "MEM=%LOCALAPPDATA%\worldsmith\larp-folders.txt"
+set "LARPHIT="
 call :cnf "%~1"
 call :cnf "%~dp0."
 call :cnf "%~dp0.."
+if exist "%MEM%" for /f "usebackq delims=" %%L in ("%MEM%") do call :cnf "%%L"
+if not defined LARPHIT call :ask
 
 echo.
 if "!COUNT!"=="0" (
   echo   No launcher folder was found.
   echo   Start your launcher ^(Darner, VIctory or Larp^) once, close it, then run Install.cmd again.
   echo   Or copy worldsmith.dll by hand into your launcher's mods folder.
-  echo   CNF Larp: drag its folder onto Install.cmd, or copy winmm.dll next to larp.exe.
+  echo   CNF Larp: run Install.cmd again, answer Y and pick its folder ^(or drag the folder onto Install.cmd^).
 ) else if not "!FAIL!"=="0" (
   echo   Some copies failed: close the game and the launcher, then run Install.cmd again.
 ) else (
@@ -69,12 +74,42 @@ if errorlevel 1 (
 )
 exit /b 0
 
-rem :cnf <folder>: when a larp.exe sits in <folder> (or <folder>\bin), set worldsmith up beside it.
+rem :cnf <folder>: when a larp.exe sits in <folder> (or <folder>\bin), set worldsmith up beside it
+rem and remember the folder for the next update.
 :cnf
 if "%~1"=="" exit /b 0
-if exist "%~1\larp.exe" call :into "%~1"
-if exist "%~1\bin\larp.exe" call :into "%~1\bin"
+set "F=%~f1"
+rem the same folder reached twice (dragged and remembered): once is enough
+if defined DONE if not "!DONE:;%~f1;=!"=="!DONE!" (set "LARPHIT=1"& exit /b 0)
+set "HIT="
+if exist "!F!\larp.exe" (call :into "!F!" & set "HIT=1")
+if exist "!F!\bin\larp.exe" (call :into "!F!\bin" & set "HIT=1")
+if not defined HIT exit /b 0
+set "LARPHIT=1"
+set "DONE=!DONE!;!F!;"
+if not exist "%LOCALAPPDATA%\worldsmith\" mkdir "%LOCALAPPDATA%\worldsmith" 2>nul
+if exist "%MEM%" findstr /l /x /i /c:"!F!" "%MEM%" >nul 2>nul && exit /b 0
+>>"%MEM%" echo !F!
 exit /b 0
+
+rem :ask: no larp.exe found anywhere. CNF Larp keeps it wherever the player unpacked it: ask whether
+rem they play with it, then a folder window until a folder holds larp.exe or they cancel.
+:ask
+echo.
+choice /c YN /n /m "  Do you play with CNF Larp (series-x.cmd, larp.exe)? [Y/N] "
+if not "%errorlevel%"=="1" exit /b 0
+echo   A folder window opens: pick your CNF Larp folder ^(the one with series-x.cmd^).
+:askagain
+set "PICK="
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'worldsmith: select your CNF Larp folder (the one with series-x.cmd)'; $d.ShowNewFolderButton = $false; $o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; if ($d.ShowDialog($o) -eq 'OK') { $d.SelectedPath }"`) do set "PICK=%%P"
+if not defined PICK (echo   No folder picked: CNF Larp skipped.& exit /b 0)
+rem larp.exe in it, in its bin\, or one folder down (the zip's own Larp\ folder inside the pick)
+call :cnf "!PICK!"
+if not defined LARPHIT for /d %%S in ("!PICK!\*") do call :cnf "%%~fS"
+if defined LARPHIT exit /b 0
+echo   [^^!] !PICK! is not a CNF Larp folder: no larp.exe in it or its bin folder.
+echo       Pick the folder with series-x.cmd, or Cancel.
+goto askagain
 
 rem :into <folder holding larp.exe>: prefer an existing DLL loader's plugin folder (coexist, never
 rem clobber it); else drop our own winmm proxy, but never over a winmm.dll that is not ours.
@@ -84,7 +119,7 @@ rem A LarpCity-style build loads every DLL in its own mods\ folder (beside larp.
 rem root when larp.exe sits in bin\). Prefer it: native loading, no proxy, cleanest.
 set "M="
 if exist "%B%\mods\" set "M=%B%\mods"
-if not defined M for %%I in ("%B%") do if /i "%%~nxI"=="bin" if exist "%B%\..\mods\" set "M=%B%\..\mods"
+if not defined M for %%I in ("%B%") do if /i "%%~nxI"=="bin" if exist "%B%\..\mods\" for %%J in ("%B%\..\mods") do set "M=%%~fJ"
 if defined M (
   copy /y "%DLL%" "!M!\worldsmith.dll" >nul 2>nul
   if errorlevel 1 ( echo   [^^!] Could not copy into !M! ^(game running?^)& set /a FAIL+=1 ) else ( echo   [OK] larp mods folder:  !M!\worldsmith.dll& set /a COUNT+=1 )

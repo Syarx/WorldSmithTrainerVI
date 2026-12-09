@@ -8,6 +8,43 @@ use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 pub static KEY_FP: AtomicU16 = AtomicU16::new(0x74);
 pub static PAD_FP: AtomicU32 = AtomicU32::new(0);
 pub static PAD_ACT: AtomicU32 = AtomicU32::new(0);
+/// The buttons that open and close the menu with the controller driving it.
+pub static PAD_OPEN: AtomicU32 = AtomicU32::new(PAD_RB | PAD_DPAD_LEFT);
+
+pub const OPEN_CHOICES: [(u32, &str, &str); 5] = [
+    (PAD_RB | PAD_DPAD_LEFT, "RB", "D-pad left"),
+    (PAD_LB | PAD_DPAD_LEFT, "LB", "D-pad left"),
+    (PAD_LB | PAD_RB, "LB", "RB"),
+    (PAD_L3 | PAD_R3, "L3", "R3"),
+    (PAD_BACK | PAD_START, "Back", "Start"),
+];
+
+pub fn open_choice() -> usize {
+    OPEN_CHOICES.iter().position(|c| c.0 == PAD_OPEN.load(Ordering::Relaxed)).unwrap_or(0)
+}
+
+pub fn open_label(k: usize) -> String {
+    let (_, a, b) = OPEN_CHOICES[k];
+    format!("{a} + {}", if b.starts_with("D-pad") { crate::lang::tr(b) } else { b })
+}
+
+/// Not the first person or prompt combo.
+pub fn open_free(mask: u32) -> bool {
+    mask != PAD_FP.load(Ordering::Relaxed) && mask != PAD_ACT.load(Ordering::Relaxed)
+}
+
+pub fn step_open(fwd: bool) -> String {
+    let n = OPEN_CHOICES.len();
+    let mut k = open_choice();
+    for _ in 0..n {
+        k = (k + if fwd { 1 } else { n - 1 }) % n;
+        if open_free(OPEN_CHOICES[k].0) {
+            break;
+        }
+    }
+    PAD_OPEN.store(OPEN_CHOICES[k].0, Ordering::Relaxed);
+    open_label(k)
+}
 
 pub const PAD_CHOICES: [(u32, &str, &str); 6] = [
     (0, "Off", ""),
@@ -36,7 +73,7 @@ fn step(m: &AtomicU32, other: &AtomicU32, fwd: bool) -> String {
     let mut k = choice(m);
     loop {
         k = (k + if fwd { 1 } else { n - 1 }) % n;
-        if k == 0 || PAD_CHOICES[k].0 != other.load(Ordering::Relaxed) {
+        if k == 0 || PAD_CHOICES[k].0 != other.load(Ordering::Relaxed) && PAD_CHOICES[k].0 != PAD_OPEN.load(Ordering::Relaxed) {
             break;
         }
     }
@@ -144,6 +181,34 @@ pub fn pad_buttons() -> u32 {
     all
 }
 
+static STICK: AtomicU32 = AtomicU32::new(0);
+
+/// The left stick as the D-pad's bits for the menu. A direction turns on past half the stick's travel and off below a third of it, so a resting stick's drift never scrolls and a pushed one does not flicker.
+pub fn pad_stick() -> u32 {
+    let Some(get) = xinput() else { return 0 };
+    let before = STICK.load(Ordering::Relaxed);
+    let (on, off) = (16_384, 10_922);
+    let mut all = 0;
+    for slot in 0..4 {
+        let mut st = State::default();
+        if unsafe { get(slot, &mut st) } != 0 {
+            continue;
+        }
+        let side = |v: i32, plus: u32, minus: u32| {
+            if v > on || before & plus != 0 && v > off {
+                plus
+            } else if v < -on || before & minus != 0 && v < -off {
+                minus
+            } else {
+                0
+            }
+        };
+        all |= side(i32::from(st.gamepad.thumb_lx), PAD_DPAD_RIGHT, PAD_DPAD_LEFT) | side(i32::from(st.gamepad.thumb_ly), PAD_DPAD_UP, PAD_DPAD_DOWN);
+    }
+    STICK.store(all, Ordering::Relaxed);
+    all
+}
+
 pub fn pad_axes() -> (f32, f32, f32, f32) {
     let none = || crate::dualsense::axes().unwrap_or((0.0, 0.0, 0.0, 0.0));
     let Some(get) = xinput() else { return none() };
@@ -162,4 +227,30 @@ pub fn down() -> Option<&'static str> {
         return Some("key");
     }
     (!crate::padmenu::active() && pad_held(PAD_FP.load(Ordering::Relaxed))).then_some("controller")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_combo_cycles_and_skips_first_person() {
+        PAD_OPEN.store(PAD_RB | PAD_DPAD_LEFT, Ordering::Relaxed);
+        PAD_FP.store(PAD_LB | PAD_RB, Ordering::Relaxed);
+        assert_eq!(open_choice(), 0);
+        step_open(true);
+        assert_eq!(PAD_OPEN.load(Ordering::Relaxed), PAD_LB | PAD_DPAD_LEFT);
+        step_open(true);
+        assert_eq!(PAD_OPEN.load(Ordering::Relaxed), PAD_L3 | PAD_R3, "LB + RB is first person's");
+        assert_eq!(step_open(true), "Back + Start");
+        step_open(true);
+        assert_eq!(open_choice(), 0, "wraps to RB + D-pad left");
+        // First person skips the open combo too: after R3 + D-pad down comes LB + RB, taken, so Off.
+        PAD_OPEN.store(PAD_LB | PAD_RB, Ordering::Relaxed);
+        PAD_FP.store(PAD_R3 | PAD_DPAD_DOWN, Ordering::Relaxed);
+        step_pad(true);
+        assert_eq!(PAD_FP.load(Ordering::Relaxed), 0);
+        PAD_OPEN.store(PAD_RB | PAD_DPAD_LEFT, Ordering::Relaxed);
+        PAD_FP.store(0, Ordering::Relaxed);
+    }
 }

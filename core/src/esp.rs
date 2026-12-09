@@ -352,17 +352,25 @@ impl Surface {
             GdiFlush();
         }
         let (l, t, rr, b) = (r.left.max(0), r.top.max(0), r.right.min(self.w), r.bottom.min(self.h));
+        // GDI blends the antialiased text onto the black of its box, so a pixel keeps its coverage in the strongest channel of the text's colour: that share is its alpha, and the colour stays the text's (every pixel fully opaque made the edges hard).
         for y in t..b {
             for x in l..rr {
                 let p = unsafe { &mut *self.px.add((y * self.w + x) as usize) };
-                if *p & 0x00ff_ffff != 0 {
-                    *p |= 0xff00_0000;
+                let rgb = *p & 0x00ff_ffff;
+                if rgb != 0 {
+                    *p = (coverage(rgb, c).max(1) << 24) | (c & 0x00ff_ffff);
                 }
             }
         }
         self.drawn.push(r);
         r
     }
+}
+
+/// How much of the text's colour `c` a pixel `rgb` kept when GDI blended the antialiased text onto black: the strongest channel of the colour, as 0 to 255.
+fn coverage(rgb: u32, c: u32) -> u32 {
+    let share = |at: u32, full: u32| if full == 0 { 0 } else { (((rgb >> at) & 0xff) * 255 / full).min(255) };
+    share(16, (c >> 16) & 0xff).max(share(8, (c >> 8) & 0xff)).max(share(0, c & 0xff))
 }
 
 impl Drop for Surface {
@@ -707,6 +715,17 @@ fn loot_scan(g: &Game) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_edges_keep_their_coverage_as_alpha() {
+        use super::coverage;
+        let red = 0xff_0000;
+        assert_eq!(coverage(red, red), 255, "a pixel fully in the glyph is opaque");
+        assert_eq!(coverage(0x80_0000, red), 128, "a half-covered pixel is half transparent");
+        assert_eq!(coverage(0x01_0000, red), 1, "the faintest edge pixel stays visible");
+        assert_eq!(coverage(0x00_0080, red), 0, "a colour the text does not have counts for nothing");
+        assert_eq!(coverage(0x80_4040, 0xff_8080), 128);
+    }
+
     #[test]
     fn loot_labels() {
         use super::{prop_label, weapon_label};

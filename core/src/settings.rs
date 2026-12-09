@@ -11,7 +11,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\ngraphics={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_fp_combo={:x}\npad_act_combo={:x}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\ngraphics={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_fp_combo={:x}\npad_act_combo={:x}\npad_open_combo={:x}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -31,6 +31,7 @@ fn current() -> String {
         crate::hotkey::KEY_FP.load(Ordering::Relaxed),
         crate::hotkey::PAD_FP.load(Ordering::Relaxed),
         crate::hotkey::PAD_ACT.load(Ordering::Relaxed),
+        crate::hotkey::PAD_OPEN.load(Ordering::Relaxed),
     ) +&format!("weather={}\nfov={}\n", crate::toggles::weather_key(), crate::fov::percent())
         + &reputation()
         + &crate::positions::to_settings()
@@ -42,7 +43,6 @@ fn current() -> String {
         + &crate::weapons::to_settings()
         + &crate::custom::to_settings()
         + &crate::vehicle::to_settings()
-        + &crate::music::to_settings()
         + &crate::flycar::to_settings()
         + &crate::sky::to_settings()
 }
@@ -81,6 +81,9 @@ pub fn save() {
 
 pub fn load(g: &Game) {
     let text = crate::log::beside("settings.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    if text.is_empty() {
+        crate::menu::first_run();
+    }
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
     let on = |k: &str| get(k) == Some("1");
     let bits = get("toggles").and_then(|v| u64::from_str_radix(v, 16).ok()).unwrap_or(0);
@@ -121,7 +124,6 @@ pub fn load(g: &Game) {
     crate::weapons::from_settings(&text);
     crate::custom::from_settings(&text);
     crate::vehicle::from_settings(&text);
-    crate::music::from_settings(&text);
     crate::flycar::from_settings(&text);
     crate::sky::from_settings(&text);
     crate::shape::from_settings(g, &text);
@@ -149,6 +151,9 @@ pub fn load(g: &Game) {
     if let Some(p) = get("pad_fp_combo").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
         crate::hotkey::PAD_FP.store(p, Ordering::Relaxed);
     }
+    if let Some(p) = get("pad_open_combo").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::OPEN_CHOICES.iter().any(|c| c.0 == *p) && crate::hotkey::open_free(*p)) {
+        crate::hotkey::PAD_OPEN.store(p, Ordering::Relaxed);
+    }
     crate::menu::CORNER.store(get("menu_corner").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) % 4, Ordering::Relaxed);
     if let Ok(ped) = crate::game::player_ped(g) {
         for (k, f, set) in [("god", &crate::player::GOD, crate::player::set_god as fn(&Game, u64, bool)), ("ammo", &crate::player::AMMO, crate::player::set_ammo), ("stamina", &crate::player::STAMINA, crate::player::set_stamina)] {
@@ -172,7 +177,6 @@ pub fn reset_all(g: &Game) -> String {
     crate::weapons::reset();
     crate::vehicle::reset(g);
     crate::sky::reset(g);
-    crate::music::reset();
     crate::flycar::reset();
     for k in 0..2 {
         toggles::set_level(k, 0);

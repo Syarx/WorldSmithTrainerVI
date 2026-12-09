@@ -159,6 +159,7 @@ name = "worldsmith"
 version = "0.1.0"
 dependencies = [
  "windows-sys",
+ "worldsmith-core",
 ]
 
 [[package]]
